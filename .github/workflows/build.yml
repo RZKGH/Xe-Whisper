@@ -1,0 +1,46 @@
+name: Build A Whisper
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install Vulkan SDK
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $v = (Invoke-RestMethod https://vulkan.lunarg.com/sdk/latest.json).windows
+          curl.exe -fL -o vk.exe "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe"
+          $p = Start-Process .\vk.exe -Wait -PassThru -ArgumentList "--root C:\VulkanSDK --accept-licenses --default-answer --confirm-command install"
+          if ($p.ExitCode) { exit $p.ExitCode }
+          "VULKAN_SDK=C:\VulkanSDK" >> $env:GITHUB_ENV
+          "C:\VulkanSDK\Bin" >> $env:GITHUB_PATH
+
+      - name: Build whisper.cpp for Intel GPU (Vulkan)
+        run: |
+          git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp
+          cmake -S whisper.cpp -B wb -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_OPENMP=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build wb --config Release --target whisper-cli --parallel 4
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item wb\bin\Release\whisper-cli.exe .
+
+      - name: Get FFmpeg
+        run: |
+          curl.exe -fL -o ff.zip https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip
+          Expand-Archive ff.zip ff
+          Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Copy-Item -Destination .
+
+      - name: Package app
+        run: |
+          pip install pyinstaller
+          pyinstaller --noconfirm --windowed --name "A Whisper" --add-binary "ffmpeg.exe;." --add-binary "whisper-cli.exe;." a_whisper.py
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: A-Whisper-windows
+          path: dist/
